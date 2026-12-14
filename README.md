@@ -1,136 +1,91 @@
-# DeepResearch Quick Start
+# DeepResearch
 
-当前项目展示了如何使用Langgraph搭建一个DeepResearch的应用
-<img src="./app.png" title="Use Langgraph to build an DeepResearch" alt="如何使用Langgraph搭建一个DeepResearch的应用" width="90%">
+基于 LangGraph 的多智能体研究系统：给一个研究问题，多路检索并行展开、互相批判、迭代收敛，最后输出一份带引用的研究报告。
 
-## 项目结构
-当前项目目录分为以下两个结构
--   `frontend/`: 项目前端
--   `backend/`: 包含了核心的后端逻辑，所有的Agent体系的后端逻辑都在当前目录下
+> 本项目为跟课项目，我参与研发，负责**工作流编排、任务队列、流式交互**三个模块。
 
-## 项目目录结构
-```bash
-deep research/
-├── backend/                          # 后端服务目录
-│   ├── src/
-│   │   ├── agent/                    # 核心代理模块
-│   │   │   ├── __init__.py
-│   │   │   ├── app.py               # FastAPI 应用入口
-│   │   │   ├── base_agent.py        # 基础代理类定义
-│   │   │   ├── configuration.py     # 系统配置管理
-│   │   │   ├── graph.py             # LangGraph 工作流定义
-│   │   │   ├── state.py             # 状态数据结构定义
-│   │   │   ├── tools_and_schemas.py # 工具和模式定义
-│   │   │   ├── prompts.py           # 提示词模板
-│   │   │   ├── post.py              # 后处理工具
-│   │   │   ├── utils.py             # 工具函数
-│   │   │   └── llm/                 # LLM 集成模块
-│   │   │       ├── __init__.py
-│   │   │       └── llm.py           # 大语言模型接口
-│   │   └── main.py                  # 主程序入口
-│   ├── langgraph.json               # LangGraph 配置文件
-│   ├── pyproject.toml               # Python 项目配置
-├── frontend/                        # 前端应用目录
-│   ├── src/
-│   │   ├── components/              # React 组件
-│   │   │   ├── ActivityTimeline.tsx # 活动时间线组件
-│   │   │   ├── ChatMessagesView.tsx # 聊天消息视图
-│   │   │   ├── InputForm.tsx        # 输入表单组件
-│   │   │   ├── WelcomeScreen.tsx    # 欢迎界面组件
-│   │   │   └── ui/                  # UI 组件库
-│   │   ├── App.tsx                  # 主应用组件
-│   │   ├── main.tsx                 # 应用入口
-│   │   └── global.css               # 全局样式
-│   ├── package.json                 # Node.js 依赖配置
-│   └── vite.config.ts               # Vite 构建配置
-├── README.md                        # 项目说明文档，即本文档
-└── run.sh                           # 启动脚本
-```
-## Quick Start
-**1. 前期准备:**
-- Node.js and npm (or yarn/pnpm)
-- Python 3.11+
-- miniconda或anaconda
-- API Key，可以从[百炼](https://bailian.console.aliyun.com/)官网注册登录获取
+## 我负责的三个模块
 
-**2. Install Dependencies:**
+### 1. 工作流编排 — `backend/src/agent/graph.py`
 
-**Backend:**
+主图把研究流程拆成检索、批判、成稿几个阶段，检索阶段用 LangGraph 的 `Send` 扇出 **6 路并行**子任务，结果统一合并后再进入批判节点。
+
+- 扇出实现：`backend/src/agent/sub_agents/research_agent.py:173`、`:320`
+- 图定义：`backend/src/agent/graph.py`
+
+### 2. 任务队列 — `backend/src/agent/task_queue.py`
+
+整条链路走 Redis Streams，不靠内存队列：
+
+- 提交任务 `XADD research:tasks`（`task_queue.py:100`，`maxlen=1000`）
+- 后台消费 `XREADGROUP` + 执行 LangGraph 图 + `XACK` 确认（`task_queue.py:144`、`:299`）
+- 执行过程写事件流 `XADD research:events:{task_id}`，长度上限 `EVENT_STREAM_MAXLEN = 500`（`task_queue.py:31`）
+
+任务结束后事件流不立刻销毁，`expire` **保留 86400 秒**（`task_queue.py:301`），因此用户在 24 小时内的任何时候回来，都能重放这次研究的全过程。
+
+### 3. 流式交互 — `backend/src/agent/app.py`
+
+后端通过 SSE 向前端推事件。关键在断线处理：客户端重连时带上 `Last-Event-ID` 请求头，服务端从该位置继续回放，不丢中间事件、也不重复推送。
+
+- 读取水位：`backend/src/agent/app.py:206`
+- 按水位回放：`backend/src/agent/app.py:210`
+
+## 压力测试
+
+20 并发 / 20 次完整研究请求：
+
+| 指标 | 值 |
+|---|---|
+| 成功率 | 100% |
+| 平均耗时 | 12.25 s |
+| p95 | 14.44 s |
+| 最长 | 15.25 s |
+
+原始记录：`eval/load_test_20261212_223031.json`
+
+## 技术栈
+
+LangGraph · LangChain · FastAPI · Redis Streams · SSE · React + Vite · PostgreSQL
+
+## 快速开始
+
+**环境**：Python 3.11+、Node.js + npm、一个可用的 API Key（[百炼](https://bailian.console.aliyun.com/)）
 
 ```bash
+# 后端
 cd backend
 pip install .
 
-# 以下可以不用，如果运行时发现缺失包，可以执行补充
-pip install langgraph>=0.2.6
-pip install langchain>=0.3.19
-pip install openai
-pip install python-dotenv>=1.0.1
-pip install langgraph-sdk>=0.1.57
-pip install langgraph-cli
-pip install langgraph-api
-pip install fastapi
-```
-
-**Frontend:**
-
-```bash
+# 前端
 cd frontend
 npm install
 ```
 
-**3. Run Development Servers:**
-配置好相关的APIKey后，运行以下命令启动后端服务
-```bash
-run_backend.bat
+配好 API Key 后分别启动后端与前端服务；`run.sh` 是一体化的启动与部署脚本（Linux / macOS）。
+
+启动后：
+
+| 地址 | 用途 |
+|---|---|
+| http://127.0.0.1:2024 | LangGraph 后端根地址（`/runs/stream`、`/threads` 等标准端点） |
+| http://127.0.0.1:2024/docs | FastAPI Swagger 文档 |
+| LangSmith Studio | 可视化查看节点执行流程与耗时，用于调试 |
+
+## 代码结构
+
 ```
+backend/src/agent/
+├── app.py              # FastAPI 入口 + SSE 流式接口
+├── graph.py            # 主工作流定义
+├── task_queue.py       # Redis Streams 任务队列与事件流
+├── state.py            # 图状态数据结构
+├── sub_agents/         # research / writer 子 agent
+├── kb/                 # 知识库：抽取、事实存储、生命周期
+├── db/                 # 数据库连接与初始化
+├── auth/               # 认证与会话
+├── search_cache.py     # 检索结果缓存
+├── reranker.py         # 检索结果重排
+└── prompts.py          # 提示词模板
 
-运行以下命令启动前端服务
-```bash
-run_fontend.bat
-```
-MAC（linux）下可以参考run.sh，run.sh属于整体的运行和部署脚本
-```bash
-sh run.sh
-```
-
-**4. 启动后的接口**
-
-后端服务在启动时会提供三个访问链接：  
-1. API: http://127.0.0.1:2024  
-用途：LangGraph 后端服务的根地址  
-功能：提供所有 LangGraph 自动生成的标准端点（如 /runs/stream、/threads 等）、处理前端的流式通信请求、执行 Agent 工作流（graph.py 定义的研究流程）、包含自定义的 /api/models 接口（获取模型列表），前端应用通过 LangGraph SDK 调用
-
-2. Studio UI: https://smith.langchain.com/studio/?baseUrl=http://127.0.0.1:2024  
-用途：LangSmith Studio 可视化调试界面  
-功能：  
-📊 可视化监控：实时查看 Agent 的执行流程和状态  
-🔍 调试工具：追踪每个节点（generate_search、web_search、critique、final_answer）的执行情况  
-📝 日志查看：查看每次运行的详细日志和中间结果  
-🎯 性能分析：分析各阶段的耗时和 token 使用情况  
-💾 历史记录：保存和回放历史运行记录  
-开发者用于调试和优化 Agent
-
-3. API Docs: http://127.0.0.1:2024/docs  
-用途：FastAPI 自动生成的 Swagger UI 文档  
-功能：  
-📖 API 文档：展示所有可用的 API 端点及其参数  
-🧪 在线测试：可以直接在浏览器中测试 API 接口  
-📋 Schema 查看：查看请求/响应的数据结构定义  
-
-**4. 基础版参考查询请求**
-```bash
-DeepSeek资深研究员陈德里近日在社交媒体发布信息证实：DeepSeek正在组织一个新的Harness团队做Harness方向的产品和研究，并直言：简单来说就是对标Claude Code，做DeepSeek Code Harness。如何评价DeepSeek成立Harness团队？
-```
-
-```bash
-规范驱动开发SDD和AGENTS.md的关系是什么？
-```
-
-```bash
-目前AICoding的工具有Claude Code（以及Claude Code插件）、Codex、Curosr、Trae、CodeBuddy、Qoder、通义灵码插件等等。现在请仔细分析这些工具，给出一份详细的报告
-```
-**5. 电商版参考查询请求:**
-```bash
-制作一份荔枝产品电商行业市场洞察报告
+frontend/src/            # React 前端（活动时间线、消息视图、输入表单）
 ```
